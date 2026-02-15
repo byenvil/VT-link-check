@@ -1,0 +1,29 @@
+<!doctype html>
+<html lang="ru">
+<head>
+  <meta charset="utf-8" />
+  <title>VT Link Checker — настройки</title>
+  <style>
+    body { font-family: system-ui, sans-serif; padding: 20px; max-width: 720px; }
+    input { width: 100%; padding: 10px; font-size: 14px; }
+    button { margin-top: 12px; padding: 10px 14px; font-size: 14px; cursor: pointer; }
+    .hint { color: #555; margin-top: 10px; line-height: 1.35; }
+    .ok { color: #0a7; margin-top: 10px; }
+    .warn { color: #b50; margin-top: 10px; }
+    code { background: #f2f2f2; padding: 2px 6px; border-radius: 6px; }
+  </style>
+</head>
+<body>
+  <h2>VirusTotal API Key</h2>
+  <p class="hint">
+    Вставь ключ в поле ниже. Он будет сохранён в <code>chrome.storage</code>.
+    Учти: ключ в расширении потенциально можно извлечь — для “боевого” варианта лучше держать ключ на своём бэкенде и проксировать запросы.
+  </p>
+
+  <input id="key" type="password" placeholder="x-apikey ..." />
+  <button id="save">Сохранить</button>
+  <div id="status"></div>
+
+  <script src="options.js"></script>
+</body>
+</html>
