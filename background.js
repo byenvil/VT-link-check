@@ -39,12 +39,18 @@ async function submitUrlForScan(apiKey, url) {
   return analysisId;
 }
 
-async function waitForAnalysisDone(apiKey, analysisId, timeoutMs = 30000) {
+async function waitForAnalysisDone(apiKey, analysisId, onTick, timeoutMs = 30000) {
   const started = Date.now();
+  let tick = 0;
+
   while (Date.now() - started < timeoutMs) {
     const analysis = await vtFetch(`/analyses/${encodeURIComponent(analysisId)}`, { apiKey });
     const status = analysis?.data?.attributes?.status;
-    if (status === "completed") return analysis;
+
+    tick++;
+    if (typeof onTick === "function") onTick({ tick, status });
+
+    if (status === "completed") return;
     await new Promise((r) => setTimeout(r, 900));
   }
   throw new Error("Таймаут ожидания анализа (VT долго отвечает или квота/очередь).");
@@ -54,8 +60,16 @@ async function getAnalysedItem(apiKey, analysisId) {
   return vtFetch(`/analyses/${encodeURIComponent(analysisId)}/item`, { apiKey });
 }
 
-// --------- Контекстное меню ---------
+async function sendUi(tabId, payload) {
+  // content script может не быть доступен (chrome://, webstore, pdf viewer и т.п.)
+  try {
+    await chrome.tabs.sendMessage(tabId, { type: "VT_UI", ...payload });
+  } catch {
+    // молча игнорируем
+  }
+}
 
+// --- Контекстное меню
 const MENU_ID = "vt_check_link";
 
 chrome.runtime.onInstalled.addListener(() => {
@@ -70,61 +84,71 @@ chrome.contextMenus.onClicked.addListener(async (info, tab) => {
   if (info.menuItemId !== MENU_ID) return;
 
   const url = String(info.linkUrl || "").trim();
-  if (!url) return;
+  const tabId = tab?.id;
 
-  // Пытаемся отправить сообщение в текущую вкладку, чтобы там показался попап
-  if (tab?.id) {
-    try {
-      await chrome.tabs.sendMessage(tab.id, {
-        type: "VT_CHECK_URL_FROM_CONTEXT",
-        url
-      });
-    } catch {
-      // Если контент-скрипт не подхватился (например, chrome:// страницы), просто игнор
-    }
+  if (!url || !tabId) return;
+
+  await sendUi(tabId, {
+    title: "VirusTotal",
+    subtitle: "Запускаю проверку ссылки…",
+    url,
+    stage: "starting"
+  });
+
+  const apiKey = await getApiKey();
+  if (!apiKey) {
+    await sendUi(tabId, {
+      title: "VirusTotal",
+      subtitle: "Нет API key. Открой Options расширения и вставь ключ.",
+      url,
+      stage: "error"
+    });
+    return;
   }
-});
 
-// --------- Обработка запросов от content script ---------
-
-chrome.runtime.onMessage.addListener((msg, sender, sendResponse) => {
-  (async () => {
-    if (msg?.type !== "VT_CHECK_URL_API") return;
-
-    const apiKey = await getApiKey();
-    if (!apiKey) {
-      sendResponse({ ok: false, error: "NO_API_KEY" });
-      return;
-    }
-
-    const url = String(msg.url || "").trim();
-    if (!url) {
-      sendResponse({ ok: false, error: "EMPTY_URL" });
-      return;
-    }
-
+  try {
     const analysisId = await submitUrlForScan(apiKey, url);
-    await waitForAnalysisDone(apiKey, analysisId);
+
+    await sendUi(tabId, {
+      title: "VirusTotal",
+      subtitle: "Ссылка отправлена. Жду результаты анализа…",
+      url,
+      stage: "polling"
+    });
+
+    await waitForAnalysisDone(apiKey, analysisId, async ({ tick }) => {
+      if (tick % 3 === 0) {
+        await sendUi(tabId, {
+          title: "VirusTotal",
+          subtitle: "Анализ ещё идёт…",
+          url,
+          stage: "polling"
+        });
+      }
+    });
 
     const item = await getAnalysedItem(apiKey, analysisId);
-
-    const attrs = item?.data?.attributes || {};
-    const stats = attrs.last_analysis_stats || null;
+    const stats = item?.data?.attributes?.last_analysis_stats || null;
     const vtId = item?.data?.id || null;
 
     const guiUrl = vtId
       ? `https://www.virustotal.com/gui/url/${vtId}`
       : "https://www.virustotal.com/gui/home/url";
 
-    sendResponse({
-      ok: true,
-      analysisId,
+    await sendUi(tabId, {
+      title: "VirusTotal",
+      subtitle: stats ? "Результат готов." : "Готово, но статистика не пришла (открой отчёт).",
+      url,
+      stage: "done",
       stats,
       guiUrl
     });
-  })().catch((err) => {
-    sendResponse({ ok: false, error: String(err?.message || err) });
-  });
-
-  return true;
+  } catch (err) {
+    await sendUi(tabId, {
+      title: "VirusTotal",
+      subtitle: String(err?.message || err),
+      url,
+      stage: "error"
+    });
+  }
 });
